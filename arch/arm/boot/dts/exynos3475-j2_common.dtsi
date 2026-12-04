@@ -1,4 +1,4 @@
-/*
+﻿/*
  * SAMSUNG EXYNOS3475 board device tree source
  *
  * Copyright (c) 2013 Samsung Electronics Co., Ltd.
@@ -909,6 +909,8 @@
 			sensor_i2c_ch = <1>;
 			sensor_i2c_addr = <0x20>; /* need the i2c_addr modify */
 
+			sensor_id = <302>;
+
 			gpio_reset = <&gpd0 4 0x1>;
 			gpio_standby = <&gpf1 0 0x1>; /* VT_CAM_STBY */
 			gpio_mclk = <&gpe0 1 0x1>; /* VT_CAM_MCLK */
@@ -1342,3 +1344,4 @@
 		};
 	};
 };
+
