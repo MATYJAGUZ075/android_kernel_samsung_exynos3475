@@ -1270,7 +1270,14 @@ int fimc_is_sensor_s_input(struct fimc_is_device_sensor *device,
 	struct v4l2_subdev *subdev_csi;
 	struct v4l2_subdev *subdev_flite;
 	struct fimc_is_module_enum *module_enum, *module;
+	struct fimc_is_module_enum *candidate[8];
+	u32 candidate_index[8];
+	u32 candidate_count = 0;
 	u32 sensor_index;
+	u32 attempt;
+#if defined(CONFIG_PM_DEVFREQ)
+	bool pm_qos_added = false;
+#endif
 
 	BUG_ON(!core);
 	BUG_ON(!device);
@@ -1284,123 +1291,168 @@ int fimc_is_sensor_s_input(struct fimc_is_device_sensor *device,
 		goto p_err;
 	}
 
-	module = NULL;
 	module_enum = device->module_enum;
 
+	/*
+	 * Find the module matching the HAL requested sensor id first.
+	 * If it is not normal scenario, try to find proper sensor module
+	 * which has an i2c client.
+	 */
+	module = NULL;
 	for (sensor_index = 0; sensor_index < SENSOR_MAX_ENUM; sensor_index++) {
 		if (module_enum[sensor_index].sensor_id == input) {
-			module = &module_enum[sensor_index];
-
-			/*
-			 * If it is not normal scenario,
-			 * try to find proper sensor module which has a i2c client
-			 */
-			if (scenario != SENSOR_SCENARIO_NORMAL && module->client == NULL)
+			if (scenario != SENSOR_SCENARIO_NORMAL &&
+				module_enum[sensor_index].client == NULL)
 				continue;
-			else
-				break;
+			module = &module_enum[sensor_index];
+			break;
 		}
 	}
 
-	if (sensor_index >= SENSOR_MAX_ENUM) {
+	if (!module) {
 		merr("module is not probed, sensor_index = %d", device, sensor_index);
 		ret = -EINVAL;
 		goto p_err;
 	}
 
-	subdev_module = module->subdev;
-	if (!subdev_module) {
-		merr("subdev module is not probed", device);
-		ret = -EINVAL;
-		goto p_err;
+	candidate[candidate_count] = module;
+	candidate_index[candidate_count] = sensor_index;
+	candidate_count++;
+
+	/*
+	 * Fallback candidates: other probed modules for the same position.
+	 * Some board revisions populate either of two mutually exclusive
+	 * front sensors (SR200 / DB8221A) on the same pads while the DTB
+	 * and the HAL sysfs sensor id only describe one of them. If the
+	 * requested module does not answer on I2C during init, retry with
+	 * the other module for this position before giving up.
+	 */
+	for (sensor_index = 0; sensor_index < SENSOR_MAX_ENUM; sensor_index++) {
+		if (module_enum[sensor_index].subdev == NULL)
+			continue;
+		if (module_enum[sensor_index].position != module->position)
+			continue;
+		if (module_enum[sensor_index].sensor_id == input)
+			continue;
+		if (candidate_count >= ARRAY_SIZE(candidate))
+			break;
+		candidate[candidate_count] = &module_enum[sensor_index];
+		candidate_index[candidate_count] = sensor_index;
+		candidate_count++;
 	}
 
 	subdev_csi = device->subdev_csi;
 	subdev_flite = device->subdev_flite;
-	device->position = module->position;
-	device->image.framerate = min_t(u32, SENSOR_DEFAULT_FRAMERATE, module->max_framerate);
-	device->image.window.width = module->pixel_width;
-	device->image.window.height = module->pixel_height;
-	device->image.window.o_width = device->image.window.width;
-	device->image.window.o_height = device->image.window.height;
 
-	core->current_position = module->position;
+	for (attempt = 0; attempt < candidate_count; attempt++) {
+		module = candidate[attempt];
+		sensor_index = candidate_index[attempt];
+		subdev_module = module->subdev;
+		if (!subdev_module) {
+			merr("subdev module is not probed", device);
+			ret = -EINVAL;
+			continue;
+		}
 
-	/* send csi chennel to FW */
-	module->ext.sensor_con.csi_ch = device->pdata->csi_ch;
-	module->ext.sensor_con.csi_ch |= 0x0100;
+		device->position = module->position;
+		device->image.framerate = min_t(u32, SENSOR_DEFAULT_FRAMERATE, module->max_framerate);
+		device->image.window.width = module->pixel_width;
+		device->image.window.height = module->pixel_height;
+		device->image.window.o_width = device->image.window.width;
+		device->image.window.o_height = device->image.window.height;
 
-	if (scenario) {
-		device->pdata->scenario = scenario;
-		set_bit(FIMC_IS_SENSOR_DRIVING, &device->state);
-	} else {
-		device->pdata->scenario = SENSOR_SCENARIO_NORMAL;
-		clear_bit(FIMC_IS_SENSOR_DRIVING, &device->state);
-	}
+		core->current_position = module->position;
 
-	if (device->subdev_module) {
-		mwarn("subdev_module is already registered", device);
-		v4l2_device_unregister_subdev(device->subdev_module);
-	}
+		/* send csi chennel to FW */
+		module->ext.sensor_con.csi_ch = device->pdata->csi_ch;
+		module->ext.sensor_con.csi_ch |= 0x0100;
 
-	ret = v4l2_device_register_subdev(&device->v4l2_dev, subdev_module);
-	if (ret) {
-		merr("v4l2_device_register_subdev is fail(%d)", device, ret);
-		goto p_err;
-	}
+		if (scenario) {
+			device->pdata->scenario = scenario;
+			set_bit(FIMC_IS_SENSOR_DRIVING, &device->state);
+		} else {
+			device->pdata->scenario = SENSOR_SCENARIO_NORMAL;
+			clear_bit(FIMC_IS_SENSOR_DRIVING, &device->state);
+		}
 
-	device->subdev_module = subdev_module;
+		if (device->subdev_module) {
+			mwarn("subdev_module is already registered", device);
+			v4l2_device_unregister_subdev(device->subdev_module);
+			device->subdev_module = NULL;
+		}
+
+		ret = v4l2_device_register_subdev(&device->v4l2_dev, subdev_module);
+		if (ret) {
+			merr("v4l2_device_register_subdev is fail(%d)", device, ret);
+			goto cleanup;
+		}
+
+		device->subdev_module = subdev_module;
 
 #if defined(CONFIG_PM_DEVFREQ)
-	if (test_bit(FIMC_IS_SENSOR_DRIVING, &device->state)) {
-		pm_qos_add_request(&exynos_sensor_qos_cam, PM_QOS_DEVICE_THROUGHPUT, 500000);
-		pm_qos_add_request(&exynos_sensor_qos_mem, PM_QOS_BUS_THROUGHPUT, 632000);
-	}
+		if (!pm_qos_added && test_bit(FIMC_IS_SENSOR_DRIVING, &device->state)) {
+			pm_qos_add_request(&exynos_sensor_qos_cam, PM_QOS_DEVICE_THROUGHPUT, 500000);
+			pm_qos_add_request(&exynos_sensor_qos_mem, PM_QOS_BUS_THROUGHPUT, 632000);
+			pm_qos_added = true;
+		}
 #endif
-	ret = fimc_is_sensor_mclk_on(device);
-	if (ret) {
-		merr("fimc_is_sensor_mclk_on is fail(%d)", device, ret);
-		goto p_err;
-	}
+		ret = fimc_is_sensor_mclk_on(device);
+		if (ret) {
+			merr("fimc_is_sensor_mclk_on is fail(%d)", device, ret);
+			goto cleanup;
+		}
 
-	/* configuration clock control */
-	ret = fimc_is_sensor_iclk_on(device);
-	if (ret) {
-		merr("fimc_is_sensor_iclk_on is fail(%d)", device, ret);
-		goto p_err;
-	}
+		/* configuration clock control */
+		ret = fimc_is_sensor_iclk_on(device);
+		if (ret) {
+			merr("fimc_is_sensor_iclk_on is fail(%d)", device, ret);
+			goto cleanup;
+		}
 
-	/* Sensor power on */
-	ret = fimc_is_sensor_gpio_on(device);
-	if (ret) {
-		merr("fimc_is_sensor_gpio_on is fail(%d)", device, ret);
-		goto p_err;
-	}
+		/* Sensor power on */
+		ret = fimc_is_sensor_gpio_on(device);
+		if (ret) {
+			merr("fimc_is_sensor_gpio_on is fail(%d)", device, ret);
+			goto cleanup;
+		}
 
-	ret = v4l2_subdev_call(subdev_flite, core, init, device->pdata->csi_ch);
-	if (ret) {
-		merr("v4l2_flite_call(init) is fail(%d)", device, ret);
-		goto p_err;
-	}
+		ret = v4l2_subdev_call(subdev_flite, core, init, device->pdata->csi_ch);
+		if (ret) {
+			merr("v4l2_flite_call(init) is fail(%d)", device, ret);
+			goto cleanup;
+		}
 
-	ret = v4l2_subdev_call(subdev_csi, core, init, sensor_index);
-	if (ret) {
-		merr("v4l2_csi_call(init) is fail(%d)", device, ret);
-		goto p_err;
-	}
+		ret = v4l2_subdev_call(subdev_csi, core, init, sensor_index);
+		if (ret) {
+			merr("v4l2_csi_call(init) is fail(%d)", device, ret);
+			goto cleanup;
+		}
 
 #ifdef ENABLE_IS_CORE
-	if (test_bit(FIMC_IS_SENSOR_DRIVING, &device->state))
+		if (test_bit(FIMC_IS_SENSOR_DRIVING, &device->state))
 #endif
-	{
-		ret = v4l2_subdev_call(subdev_module, core, init, 0);
-		if (ret) {
-			merr("v4l2_module_call(init) is fail(%d)", device, ret);
-			goto p_err;
+		{
+			ret = v4l2_subdev_call(subdev_module, core, init, 0);
+			if (ret) {
+				merr("v4l2_module_call(init) is fail(%d) sensor_id=%d", device, ret, module->sensor_id);
+				goto cleanup;
+			}
 		}
-	}
 
-	set_bit(FIMC_IS_SENSOR_S_INPUT, &device->state);
+		set_bit(FIMC_IS_SENSOR_S_INPUT, &device->state);
+		break;
+
+cleanup:
+		/* offs first: mclk/gpio off resolve the module via subdev_module */
+		fimc_is_sensor_iclk_off(device);
+		fimc_is_sensor_mclk_off(device);
+		fimc_is_sensor_gpio_off(device);
+		if (device->subdev_module) {
+			v4l2_device_unregister_subdev(device->subdev_module);
+			device->subdev_module = NULL;
+		}
+		minfo("[SEN:D] %s(%d, %d):%d candidate %d/%d sensor_id=%d\n", device, __func__, input, scenario, ret, attempt + 1, candidate_count, module->sensor_id);
+	}
 
 p_err:
 	minfo("[SEN:D] %s(%d, %d):%d\n", device, __func__, input, scenario, ret);
