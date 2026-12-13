@@ -1443,14 +1443,13 @@ int fimc_is_sensor_s_input(struct fimc_is_device_sensor *device,
 		break;
 
 cleanup:
-		/* offs first: mclk/gpio off resolve the module via subdev_module */
-		fimc_is_sensor_iclk_off(device);
-		fimc_is_sensor_mclk_off(device);
-		fimc_is_sensor_gpio_off(device);
-		if (device->subdev_module) {
-			v4l2_device_unregister_subdev(device->subdev_module);
-			device->subdev_module = NULL;
-		}
+		/*
+		 * Do not unregister the subdev or power the module down here:
+		 * fimc_is_sensor_close() BUG_ONs on a NULL subdev_module, and
+		 * the HAL closes the device after a failed s_input. Keep the
+		 * subdev registered, matching the stock failure path; the next
+		 * attempt unregisters it above before registering its own.
+		 */
 		minfo("[SEN:D] %s(%d, %d):%d candidate %d/%d sensor_id=%d\n", device, __func__, input, scenario, ret, attempt + 1, candidate_count, module->sensor_id);
 	}
 
