@@ -13,11 +13,9 @@
 #include <linux/syscalls.h>
 
 static const struct file_operations memfd_file_operations = {
-	.llseek		= generic_file_llseek,
-	.read		= generic_file_read,
-	.write		= generic_file_write,
-	.mmap		= generic_file_mmap,
-	.fsync		= noop_fsync,
+	.llseek	= generic_file_llseek,
+	.mmap	= generic_file_mmap,
+	.fsync	= noop_fsync,
 };
 
 SYSCALL_DEFINE2(memfd_create, const char __user *, uname_ptr, unsigned int, flags)
