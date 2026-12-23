@@ -193,9 +193,7 @@ cond_syscall(compat_sys_timerfd_settime);
 cond_syscall(compat_sys_timerfd_gettime);
 cond_syscall(sys_eventfd);
 cond_syscall(sys_eventfd2);
-cond_syscall(sys_memfd_create);
-
-/* performance counters: */
+/* memfd_create is implemented in fs/memfd.c (CONFIG_MEMFD_CREATE) */
 cond_syscall(sys_perf_event_open);
 
 /* fanotify! */
