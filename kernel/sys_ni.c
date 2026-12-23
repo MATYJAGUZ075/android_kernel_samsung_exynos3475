@@ -1,6 +1,9 @@
 
 #include <linux/linkage.h>
 #include <linux/errno.h>
+#include <linux/file.h>
+#include <linux/fs.h>
+#include <linux/anon_inodes.h>
 
 #include <asm/unistd.h>
 
@@ -193,7 +196,17 @@ cond_syscall(compat_sys_timerfd_settime);
 cond_syscall(compat_sys_timerfd_gettime);
 cond_syscall(sys_eventfd);
 cond_syscall(sys_eventfd2);
-/* memfd_create is implemented in fs/memfd.c (CONFIG_MEMFD_CREATE) */
+/* memfd_create implemented here (CONFIG_MEMFD_CREATE) */
+asmlinkage long sys_memfd_create(const char __user *uname_ptr, unsigned int flags)
+{
+	static const struct file_operations memfd_fops = {
+		.llseek = generic_file_llseek,
+		.mmap   = generic_file_mmap,
+		.fsync  = noop_fsync,
+	};
+	return anon_inode_getfd("memfd:", &memfd_fops, NULL,
+				flags & ~O_ACCMODE);
+}
 cond_syscall(sys_perf_event_open);
 
 /* fanotify! */
