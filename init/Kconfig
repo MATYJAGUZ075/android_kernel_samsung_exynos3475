@@ -1432,6 +1432,17 @@ config EVENTFD
 
 	  If unsure, say Y.
 
+config MEMFD_CREATE
+	bool "Enable memfd_create() system call" if EXPERT
+	select ANON_INODES
+	default y
+	help
+	  Enable the memfd_create() system call that allows to create
+	  an anonymous file in memory, used by Android ART for boot
+	  class path compilation.
+
+	  If unsure, say Y.
+
 config SHMEM
 	bool "Use full shmem filesystem" if EXPERT
 	default y
