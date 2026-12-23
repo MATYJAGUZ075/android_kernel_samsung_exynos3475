@@ -18,7 +18,7 @@ static const struct file_operations memfd_file_operations = {
 	.fsync	= noop_fsync,
 };
 
-SYSCALL_DEFINE2(memfd_create, const char __user *, uname_ptr, unsigned int, flags)
+asmlinkage long sys_memfd_create(const char __user *uname_ptr, unsigned int flags)
 {
 	return anon_inode_getfd("memfd:", &memfd_file_operations, NULL,
 				flags & ~O_ACCMODE);
